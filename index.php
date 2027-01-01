@@ -29,8 +29,9 @@
 
     <?php if ($selectedEpisode !== null): ?>
         <a class="back" href="<?= $selectedSeasonName !== null ? '?season=' . rawurlencode($selectedCategory . '/' . $selectedShowName . '/' . $selectedSeasonName) : '?anime=' . rawurlencode($selectedCategory . '/' . $selectedShowName) ?>">← Back to <?= e(displayTitle($selectedShowName)) ?><?= $selectedSeasonName !== null ? ' / ' . e(displayTitle($selectedSeasonName)) : '' ?></a>
-        <div class="player-wrap">
-            <video controls playsinline preload="metadata">
+        <div class="player-wrap"
+            data-first-episode="<?= e('?watch=' . rawurlencode($selectedCategory . '/' . $selectedShowName . '/' . $selectedAnime[0]['name'])) ?>"
+            data-last-episode="<?= e('?watch=' . rawurlencode($selectedCategory . '/' . $selectedShowName . '/' . $selectedAnime[array_key_last($selectedAnime)]['name'])) ?>">            <video controls playsinline preload="metadata">
                 <source src="<?= e($videoUrl) ?>">
                 Browser ini tidak dapat memutar format video tersebut.
             </video>
@@ -72,30 +73,7 @@
                 <p class="autoplay-notice" id="autoplay-notice" role="status" hidden>Browser memblokir autoplay. Tekan tombol putar untuk melanjutkan.</p>
             </div>
         </div>
-        <nav class="episode-navigation" aria-label="Episode navigation">
-            <?php if ($previousEpisode !== null): ?>
-                <a class="episode-nav-button" rel="prev" href="?watch=<?= rawurlencode($selectedCategory . '/' . $selectedShowName . '/' . $previousEpisode['name']) ?>">
-                    <span aria-hidden="true">←</span> Previous episode
-                </a>
-            <?php else: ?>
-                <span class="episode-nav-button disabled" aria-disabled="true">
-                    <span aria-hidden="true">←</span> Previous episode
-                </span>
-            <?php endif; ?>
-            <label class="auto-next-toggle">
-                <input id="auto-next-toggle" type="checkbox" checked>
-                <span>Auto next &amp; autoplay</span>
-            </label>
-            <?php if ($nextEpisode !== null): ?>
-                <a class="episode-nav-button next" rel="next" href="?watch=<?= rawurlencode($selectedCategory . '/' . $selectedShowName . '/' . $nextEpisode['name']) ?>">
-                    Next episode <span aria-hidden="true">→</span>
-                </a>
-            <?php else: ?>
-                <span class="episode-nav-button next disabled" aria-disabled="true">
-                    Next episode <span aria-hidden="true">→</span>
-                </span>
-            <?php endif; ?>
-        </nav>
+
         <div class="section-head"><div><h2>Episodes<?= $selectedSeasonName !== null ? ' · ' . e(displayTitle($selectedSeasonName)) : '' ?></h2><p>Dua episode sebelumnya, episode aktif, lalu episode berikutnya</p></div><span class="count"><?= count($selectedAnime) ?> files</span></div>
         <div class="episode-list">
             <?php foreach ($orderedEpisodes as $episode): ?>
@@ -220,74 +198,202 @@
 
 <?php if ($selectedEpisode !== null): ?>
 <script>
-    const autoNextToggle = document.querySelector('#auto-next-toggle');
+    let autoNextToggle = document.querySelector('#auto-next-toggle');
+    let autoplayNotice = document.querySelector('#autoplay-notice');
+
     const autoNextStorageKey = 'animelist.autoNextEnabled';
-    const storedAutoNext = localStorage.getItem(autoNextStorageKey);
-
-    autoNextToggle.checked = storedAutoNext !== 'false';
-
-    autoNextToggle.addEventListener('change', () => {
-        localStorage.setItem(autoNextStorageKey, String(autoNextToggle.checked));
-    });
-
-    const episodePlayer = document.querySelector('.player-wrap video');
     const playerWrap = document.querySelector('.player-wrap');
-    const nextEpisodeLink = document.querySelector('.episode-navigation a[rel="next"]');
-    const autoplayNotice = document.querySelector('#autoplay-notice');
+    const episodePlayer = playerWrap.querySelector('video');
 
     const animeTitle = <?= json_encode(
         displayTitle($selectedShowName),
         JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT
     ) ?>;
 
-    // Autoplay ketika berpindah episode.
-    if (
-        new URLSearchParams(window.location.search).get('autoplay') === '1'
-        && autoNextToggle.checked
-    ) {
-        episodePlayer.play().catch((error) => {
-            autoplayNotice.textContent = error.name === 'NotAllowedError'
-                ? 'Browser memblokir autoplay. Tekan tombol putar untuk melanjutkan.'
-                : 'Video tidak dapat diputar otomatis. Tekan tombol putar untuk mencoba.';
+    let isTransitioning = false;
 
-            autoplayNotice.hidden = false;
+    // Simpan pengaturan Auto Next.
+    function bindAutoNextToggle() {
+        autoNextToggle = document.querySelector('#auto-next-toggle');
+
+        autoNextToggle.checked =
+            localStorage.getItem(autoNextStorageKey) !== 'false';
+
+        autoNextToggle.addEventListener('change', () => {
+            localStorage.setItem(
+                autoNextStorageKey,
+                String(autoNextToggle.checked)
+            );
         });
     }
+
+    bindAutoNextToggle();
+
+    function showNotice(message) {
+        autoplayNotice = document.querySelector('#autoplay-notice');
+
+        if (!autoplayNotice) return;
+
+        autoplayNotice.textContent = message;
+        autoplayNotice.hidden = false;
+    }
+
+    async function navigateEpisode(href, shouldAutoplay = false) {
+        if (isTransitioning) return;
+
+        isTransitioning = true;
+
+        const targetUrl = new URL(href, window.location.href);
+
+        if (shouldAutoplay) {
+            targetUrl.searchParams.set('autoplay', '1');
+        } else {
+            targetUrl.searchParams.delete('autoplay');
+        }
+
+        try {
+            const response = await fetch(targetUrl.href);
+
+            if (!response.ok) {
+                throw new Error('Gagal mengambil halaman episode.');
+            }
+
+            const html = await response.text();
+            const nextDocument = new DOMParser().parseFromString(
+                html,
+                'text/html'
+            );
+
+            const nextPlayerWrap =
+                nextDocument.querySelector('.player-wrap');
+
+            const nextSource =
+                nextPlayerWrap?.querySelector('video source');
+
+            const nextNavigation =
+                nextPlayerWrap?.querySelector('.episode-navigation');
+
+            const nextPlayerInfo =
+                nextPlayerWrap?.querySelector('.player-info');
+
+            const nextEpisodeList =
+                nextDocument.querySelector('.episode-list');
+
+            if (
+                !nextSource ||
+                !nextNavigation ||
+                !nextPlayerInfo ||
+                !nextEpisodeList
+            ) {
+                throw new Error('Struktur halaman episode tidak ditemukan.');
+            }
+
+            // Pertahankan elemen video yang sedang fullscreen.
+            episodePlayer.pause();
+
+            const currentSource =
+                episodePlayer.querySelector('source');
+
+            currentSource.src = new URL(
+                nextSource.getAttribute('src'),
+                response.url
+            ).href;
+
+            // Perbarui informasi episode.
+            playerWrap
+                .querySelector('.episode-navigation')
+                .replaceWith(nextNavigation.cloneNode(true));
+
+            playerWrap
+                .querySelector('.player-info')
+                .replaceWith(nextPlayerInfo.cloneNode(true));
+
+            // Perbarui daftar episode.
+            document
+                .querySelector('.episode-list')
+                .replaceWith(nextEpisodeList.cloneNode(true));
+
+            document.title = nextDocument.title;
+
+            history.pushState({}, '', targetUrl.href);
+
+            bindAutoNextToggle();
+
+            // Mulai video setelah sumber baru siap.
+            episodePlayer.addEventListener('loadedmetadata', () => {
+                if (!shouldAutoplay) return;
+
+                episodePlayer.play().catch((error) => {
+                    showNotice(
+                        error.name === 'NotAllowedError'
+                            ? 'Browser memblokir autoplay. Tekan tombol putar.'
+                            : 'Video tidak dapat diputar otomatis.'
+                    );
+                });
+            }, { once: true });
+
+            episodePlayer.load();
+
+        } catch (error) {
+            console.error('Episode transition failed:', error);
+
+            // Fallback jika fetch gagal.
+            window.location.assign(targetUrl.href);
+            return;
+        } finally {
+            isTransitioning = false;
+        }
+    }
+
+    // Navigasi manual dan klik episode dari daftar.
+    document.addEventListener('click', (event) => {
+        const link = event.target.closest(
+            '.episode-navigation a[rel], .episode-list a[href*="watch="]'
+        );
+
+        if (!link) return;
+
+        event.preventDefault();
+
+        const shouldAutoplay =
+            link.matches('[rel="next"]') &&
+            autoNextToggle.checked;
+
+        navigateEpisode(link.href, shouldAutoplay);
+    });
 
     // Auto next ketika video selesai.
-    if (nextEpisodeLink) {
-        episodePlayer.addEventListener('ended', () => {
-            if (!autoNextToggle.checked) return;
+    episodePlayer.addEventListener('ended', () => {
+        if (!autoNextToggle.checked) return;
 
-            const nextEpisodeUrl = new URL(nextEpisodeLink.href);
-            nextEpisodeUrl.searchParams.set('autoplay', '1');
+        const nextLink = document.querySelector(
+            '.episode-navigation a[rel="next"]'
+        );
 
-            window.location.assign(nextEpisodeUrl.href);
-        }, { once: true });
+        if (nextLink) {
+            navigateEpisode(nextLink.href, true);
+        }
+    });
 
-        // Manual next juga mengikuti pengaturan autoplay.
-        nextEpisodeLink.addEventListener('click', (event) => {
-            if (!autoNextToggle.checked) return;
-
-            event.preventDefault();
-
-            const nextEpisodeUrl = new URL(nextEpisodeLink.href);
-            nextEpisodeUrl.searchParams.set('autoplay', '1');
-
-            window.location.assign(nextEpisodeUrl.href);
-        });
-    }
+    // Jika pengguna memakai tombol Back/Forward browser.
+    window.addEventListener('popstate', () => {
+        window.location.reload();
+    });
 
     // Keyboard shortcuts.
     document.addEventListener('keydown', async (event) => {
         const target = event.target;
 
-        // Jangan mengganggu input, pencarian, atau elemen editable.
+        // Jangan mengambil alih shortcut browser.
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+
+        // Jangan mengganggu input dan kontrol interaktif.
         if (
             target instanceof HTMLInputElement ||
             target instanceof HTMLTextAreaElement ||
             target instanceof HTMLSelectElement ||
-            target.isContentEditable
+            target.isContentEditable ||
+            target.closest('button, a, [role="button"]')
         ) {
             return;
         }
@@ -307,37 +413,94 @@
             return;
         }
 
-        // Arrow keys: seek dan volume.
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        // Left / Right: Seek 5 detik atau 80 detik.
+        if (
+            event.key === 'ArrowLeft' ||
+            event.key === 'ArrowRight'
+        ) {
             event.preventDefault();
 
-            const direction = event.key === 'ArrowRight' ? 1 : -1;
+            const direction =
+                event.key === 'ArrowRight' ? 1 : -1;
+
             const seconds = event.shiftKey ? 80 : 5;
 
             episodePlayer.currentTime = Math.max(
                 0,
                 Math.min(
                     episodePlayer.duration || Infinity,
-                    episodePlayer.currentTime + (direction * seconds)
+                    episodePlayer.currentTime + direction * seconds
                 )
             );
 
             return;
         }
 
-        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        // Up / Down: Volume.
+        if (
+            event.key === 'ArrowUp' ||
+            event.key === 'ArrowDown'
+        ) {
             event.preventDefault();
 
-            const change = event.key === 'ArrowUp' ? 0.05 : -0.05;
+            const change =
+                event.key === 'ArrowUp' ? 0.05 : -0.05;
 
             episodePlayer.volume = Math.max(
                 0,
                 Math.min(1, episodePlayer.volume + change)
             );
 
-            // Naikkan volume sekaligus mengaktifkan suara.
             if (episodePlayer.volume > 0) {
                 episodePlayer.muted = false;
+            }
+
+            return;
+        }
+
+        // N: Next episode.
+        if (key === 'n' && !event.shiftKey) {
+            const nextLink = document.querySelector(
+                '.episode-navigation a[rel="next"]'
+            );
+
+            if (nextLink) {
+                navigateEpisode(nextLink.href, true);
+            }
+
+            return;
+        }
+
+        // P: Previous episode.
+        if (key === 'p' && !event.shiftKey) {
+            const previousLink = document.querySelector(
+                '.episode-navigation a[rel="prev"]'
+            );
+
+            if (previousLink) {
+                navigateEpisode(previousLink.href, true);
+            }
+
+            return;
+        }
+
+        // Shift + N: Jump to the absolute last episode.
+        if (key === 'n' && event.shiftKey) {
+            const lastEpisode = playerWrap.dataset.lastEpisode;
+
+            if (lastEpisode) {
+                navigateEpisode(lastEpisode, true);
+            }
+
+            return;
+        }
+
+        // Shift + P: Jump to the absolute first episode.
+        if (key === 'p' && event.shiftKey) {
+            const firstEpisode = playerWrap.dataset.firstEpisode;
+
+            if (firstEpisode) {
+                navigateEpisode(firstEpisode, true);
             }
 
             return;
@@ -353,10 +516,14 @@
         if (key === 'f') {
             event.preventDefault();
 
-            if (document.fullscreenElement) {
-                await document.exitFullscreen();
-            } else if (playerWrap.requestFullscreen) {
-                await playerWrap.requestFullscreen();
+            try {
+                if (document.fullscreenElement) {
+                    await document.exitFullscreen();
+                } else {
+                    await playerWrap.requestFullscreen();
+                }
+            } catch (error) {
+                console.error('Fullscreen error:', error);
             }
 
             return;
@@ -366,7 +533,12 @@
         if (key === 'q' || key === 'escape') {
             if (document.fullscreenElement) {
                 event.preventDefault();
-                await document.exitFullscreen();
+
+                try {
+                    await document.exitFullscreen();
+                } catch (error) {
+                    console.error('Exit fullscreen error:', error);
+                }
             }
 
             return;
@@ -376,12 +548,9 @@
         if (key === 'c') {
             try {
                 await navigator.clipboard.writeText(animeTitle);
-
-                autoplayNotice.textContent = `Copied: ${animeTitle}`;
-                autoplayNotice.hidden = false;
+                showNotice(`Copied: ${animeTitle}`);
             } catch {
-                autoplayNotice.textContent = 'Tidak dapat menyalin judul.';
-                autoplayNotice.hidden = false;
+                showNotice('Tidak dapat menyalin judul.');
             }
 
             return;
